@@ -498,7 +498,7 @@ function useAudioEngine() {
         ctxRef.current = new (
           window.AudioContext || window.webkitAudioContext
         )();
-        await ctxRef.current.resume();
+        await ctx.resume();
       }
     }
     return ctxRef.current;
@@ -530,10 +530,6 @@ function useAudioEngine() {
     const key = `${inst}_${targetMidi}`;
     if (bufferCache.current[key])
       return { buffer: bufferCache.current[key], detune: 0 };
-    // Only search within ±2 semitones. Larger detune values are
-    // unreliable on iOS (Chrome/Safari clamp or silently ignore them),
-    // which caused the played pitch to diverge from the requested MIDI.
-    // Anything farther falls back to the synth, which is pitch-accurate.
     const offsets = [0, -1, 1, -2, 2];
     for (const off of offsets) {
       const midi = targetMidi + off;
@@ -602,7 +598,7 @@ function useAudioEngine() {
       const ctx = await getCtx();
       const instId = inst || pickInstrument();
       const result = await getBuffer(ctx, instId, midi);
-      const amplifiedGain = Math.min(gain * masterVolume, 2.0); // cap at 2.0 to prevent clipping
+      const amplifiedGain = Math.min(gain * masterVolume, 2.0);
 
       const startAt = ctx.currentTime + delay;
 
@@ -728,7 +724,6 @@ function useAudioEngine() {
      INTERFERENCE SOUNDS  (white noise, shepherd tone)
      ═══════════════════════════════════════════════════════════════ */
 
-  // Build / reuse a looping white-noise buffer (2s).
   const getNoiseBuffer = useCallback(async (ctx) => {
     if (noiseBufferCache.current) return noiseBufferCache.current;
     const len = Math.floor(ctx.sampleRate * 2);
@@ -741,7 +736,6 @@ function useAudioEngine() {
     return buf;
   }, []);
 
-  // Play white noise for `duration` seconds at `volume` (0..1).
   const playWhiteNoise = useCallback(
     async ({ duration = 1.2, volume = 0.5 } = {}) => {
       const ctx = await getCtx();
@@ -750,7 +744,6 @@ function useAudioEngine() {
       src.buffer = buf;
       src.loop = true;
 
-      // gentle lowpass to tame harshness
       const lp = ctx.createBiquadFilter();
       lp.type = "lowpass";
       lp.frequency.value = 6000;
@@ -764,10 +757,13 @@ function useAudioEngine() {
       const now = ctx.currentTime;
       const fadeIn = 0.08;
       const fadeOut = 0.15;
-      const clampedVol = Math.max(0, Math.min(1, volume)) * 0.6; // headroom
+      const clampedVol = Math.max(0, Math.min(1, volume)) * 0.6;
       g.gain.setValueAtTime(0, now);
       g.gain.linearRampToValueAtTime(clampedVol, now + fadeIn);
-      g.gain.setValueAtTime(clampedVol, now + Math.max(fadeIn, duration - fadeOut));
+      g.gain.setValueAtTime(
+        clampedVol,
+        now + Math.max(fadeIn, duration - fadeOut),
+      );
       g.gain.exponentialRampToValueAtTime(0.0001, now + duration);
 
       const voice = { source: src, gainNode: g };
@@ -784,9 +780,6 @@ function useAudioEngine() {
     [getCtx, getNoiseBuffer],
   );
 
-  // Play a shepherd tone (ever-ascending illusion) for `duration` seconds.
-  // Each "layer" is an octave apart; every layer ramps its gain in a cycle
-  // so the ear hears a continuous rise while the actual frequencies reset.
   const playShepherdTone = useCallback(
     async ({ duration = 1.2, volume = 0.5 } = {}) => {
       const ctx = await getCtx();
@@ -806,11 +799,10 @@ function useAudioEngine() {
       );
       master.gain.exponentialRampToValueAtTime(0.0001, now + duration);
 
-      // Base band: C3-ish up an octave each
       const baseFreq = 130.81;
       const numLayers = 6;
       const startFreq = baseFreq;
-      const endFreq = baseFreq * 2; // one octave rise over the window
+      const endFreq = baseFreq * 2;
       const oscillators = [];
 
       for (let i = 0; i < numLayers; i++) {
@@ -826,16 +818,11 @@ function useAudioEngine() {
         const g = ctx.createGain();
         g.gain.value = 0;
 
-        // Each layer cycles its gain with offset so one is always audible,
-        // and each peaks when its frequency is near the "reset" boundary
         const phase = i / numLayers;
-        const cycleLen = duration / numLayers;
-        // Build a triangle-ish envelope over the window
         const steps = 24;
         for (let s = 0; s <= steps; s++) {
           const t = (s / steps) * duration;
           const local = (t / duration + phase) % 1;
-          // smooth bump 0..1..0 across local cycle
           const env = Math.sin(local * Math.PI);
           g.gain.setValueAtTime(Math.max(0.0001, env * 0.6), now + t);
         }
@@ -849,7 +836,6 @@ function useAudioEngine() {
 
       const voice = { oscillators, gainNode: master };
       interferenceVoices.current.push(voice);
-      // Cleanup after duration
       const cleanupId = setTimeout(() => {
         interferenceVoices.current = interferenceVoices.current.filter(
           (v) => v !== voice,
@@ -887,13 +873,8 @@ function useAudioEngine() {
     interferenceVoices.current = [];
   }, [getCtx]);
 
-  // Unified interference player
   const playInterference = useCallback(
-    async ({
-      type = "wn",
-      duration = 1.2,
-      volume = 0.5,
-    } = {}) => {
+    async ({ type = "wn", duration = 1.2, volume = 0.5 } = {}) => {
       if (type === "st") {
         return playShepherdTone({ duration, volume });
       }
@@ -919,12 +900,6 @@ function useAudioEngine() {
    UI PRIMITIVES
    ═══════════════════════════════════════════════════════════════ */
 
-/* ── UI PRIMITIVES — Y2K illustrated style ──────────────────────
-   Heavy ink outlines, pastel fills, offset drop-shadows.
-   Every interactive element looks like a sticker or stamp.
-   ──────────────────────────────────────────────────────────────── */
-
-// Shared outline-card style
 const card = (extra = {}) => ({
   background: "var(--card-bg)",
   border: "var(--border-width) solid var(--border)",
@@ -1200,7 +1175,6 @@ function AudioSettingsPanel({ audioSettings, updateAudio }) {
   const pct = ((masterVolume - 0.5) / 2.5) * 100;
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-      {/* Volume */}
       <div>
         <div
           style={{
@@ -1262,7 +1236,6 @@ function AudioSettingsPanel({ audioSettings, updateAudio }) {
           <span>300%</span>
         </div>
       </div>
-      {/* Instruments */}
       <Checkbox
         label="Randomize from all instruments"
         sub="Each note picks a random instrument"
@@ -1967,7 +1940,6 @@ function AbsolutePitchTab({ audio }) {
     stopInterference,
   } = audio;
 
-  // All AP settings in one persisted object
   const [apSettings, setApSettings] = useState(() =>
     lsGet(LS_AP_SETS, AP_SETTINGS_DEFAULTS),
   );
@@ -1991,13 +1963,11 @@ function AbsolutePitchTab({ audio }) {
   const transposition = apSettings.transposition || "C";
   const txOffset = TRANSPOSITION_OFFSETS[transposition] || 0;
 
-  // Interference settings
   const interferenceEnabled = apSettings.interferenceEnabled || false;
   const interferenceType = apSettings.interferenceType || "wn";
   const interferenceVolume = apSettings.interferenceVolume ?? 0.5;
   const interferenceDuration = apSettings.interferenceDuration ?? 1.2;
 
-  // Display a concert-pitch note name in the user's chosen transposition
   const tx = useCallback((n) => transposeLabel(n, txOffset), [txOffset]);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -2014,7 +1984,7 @@ function AbsolutePitchTab({ audio }) {
   const [userGuess, setUserGuess] = useState(null);
   const [showNoteStats, setShowNoteStats] = useState(false);
   const [jumpStage, setJumpStage] = useState(false);
-  const [autoRunning, setAutoRunning] = useState(false); // true when auto/playback loop is active
+  const [autoRunning, setAutoRunning] = useState(false);
 
   const autoAdvanceTimer = useRef(null);
 
@@ -2028,10 +1998,7 @@ function AbsolutePitchTab({ audio }) {
   const stage =
     AP_STAGES.find((s) => s.id === progress.stageId) || AP_STAGES[0];
 
-  // The pool of notes to draw from: custom if enabled, else stage notes
   const activeNotes = customNotesEnabled ? customNotes : stage.notes;
-
-  // The buttons shown in the answer grid — custom if enabled, else stage notes
   const answerNotes = customNotesEnabled ? customNotes : stage.notes;
 
   const pickOctave = useCallback(
@@ -2052,7 +2019,6 @@ function AbsolutePitchTab({ audio }) {
     setUserGuess(null);
   }, [activeNotes, pickOctave, stopInterference]);
 
-  // Normal auto-advance: play note once, show buttons, wait for user tap.
   const generateAndPlay = useCallback(() => {
     if (activeNotes.length === 0) return;
     clearTimeout(autoAdvanceTimer.current);
@@ -2067,7 +2033,6 @@ function AbsolutePitchTab({ audio }) {
     setAutoRunning(true);
 
     if (interferenceEnabled) {
-      // Play interference, then the note after it finishes
       playInterference({
         type: interferenceType,
         duration: interferenceDuration,
@@ -2095,7 +2060,6 @@ function AbsolutePitchTab({ audio }) {
     stopInterference,
   ]);
 
-  // Play-it-back: fully automatic loop — play → 1s → play again → 1s → next note.
   const runPlaybackRepeat = useCallback(() => {
     if (activeNotes.length === 0) return;
     const noteName = randItem(activeNotes);
@@ -2118,7 +2082,6 @@ function AbsolutePitchTab({ audio }) {
           playNote(midi, { duration: 1.2, gain: 0.24 });
           autoAdvanceTimer.current = setTimeout(() => {
             if (n === 0) {
-              // second time – play again after interference
               playInterference({
                 type: interferenceType,
                 duration: interferenceDuration,
@@ -2131,7 +2094,6 @@ function AbsolutePitchTab({ audio }) {
                 }, 1000);
               }, interferenceDuration * 1000 + 120);
             } else {
-              // first time only – go to second cycle directly
               runPlaybackRepeatRef.current?.();
             }
           }, 1000);
@@ -2192,7 +2154,6 @@ function AbsolutePitchTab({ audio }) {
     setLastCorrect(correct);
     setUserGuess(guessName);
 
-    // Update progress stats (only in stage mode)
     if (!customNotesEnabled) {
       setProgress((prev) => {
         const noteStats = { ...prev.noteStats };
@@ -2230,9 +2191,7 @@ function AbsolutePitchTab({ audio }) {
       if (correct) {
         generateAndPlay();
       }
-      // Wrong: stay, show error, user taps Continue
     } else if (!autoAdvance) {
-      // Manual mode: re-play the note for reinforcement
       setTimeout(
         () => playNote(currentNote.midi, { duration: 1.5, gain: 0.22 }),
         300,
@@ -2284,10 +2243,10 @@ function AbsolutePitchTab({ audio }) {
     [discProgress],
   );
 
-  const [discTrial, setDiscTrial] = useState(null); // {midi, name, octave}
+  const [discTrial, setDiscTrial] = useState(null);
   const [discAnswered, setDiscAnswered] = useState(false);
   const [discLastCorrect, setDiscLastCorrect] = useState(null);
-  const [discUserGuess, setDiscUserGuess] = useState(null); // note name or "other"
+  const [discUserGuess, setDiscUserGuess] = useState(null);
   const [discRunning, setDiscRunning] = useState(false);
   const discTimerRef = useRef(null);
 
@@ -2298,10 +2257,6 @@ function AbsolutePitchTab({ audio }) {
     stopInterference();
   }, [stopInterference]);
 
-  // Generate a trial: pick ANY note from the active octaves.
-  // The user then identifies whether it's one of their focus notes or "other".
-  // When playbackRepeat is on (and autoPlay is true), this drives the same
-  // play → 1s → play → 1s → next trial loop as classic mode.
   const generateDiscTrialRef = useRef(null);
   const generateDiscTrial = useCallback(
     (autoPlay = false) => {
@@ -2336,10 +2291,7 @@ function AbsolutePitchTab({ audio }) {
 
       setDiscRunning(true);
 
-      // Playback-repeat mode: interference, note, 1s, interference, note, 1s, next.
-      // Otherwise: interference then note, wait for answer.
       if (playbackRepeat) {
-        // first cycle
         const playFirst = () => {
           playInterference({
             type: interferenceType,
@@ -2349,7 +2301,6 @@ function AbsolutePitchTab({ audio }) {
           discTimerRef.current = setTimeout(() => {
             playNote(midi, { duration: 1.2, gain: 0.24 });
             discTimerRef.current = setTimeout(() => {
-              // second cycle
               playInterference({
                 type: interferenceType,
                 duration: interferenceDuration,
@@ -2367,7 +2318,6 @@ function AbsolutePitchTab({ audio }) {
         if (interferenceEnabled) {
           playFirst();
         } else {
-          // No interference: just play twice
           discTimerRef.current = setTimeout(() => {
             playNote(midi, { duration: 1.2, gain: 0.24 });
             discTimerRef.current = setTimeout(() => {
@@ -2379,7 +2329,6 @@ function AbsolutePitchTab({ audio }) {
           }, 80);
         }
       } else {
-        // single play
         if (interferenceEnabled) {
           playInterference({
             type: interferenceType,
@@ -2435,7 +2384,6 @@ function AbsolutePitchTab({ audio }) {
     [stopInterference],
   );
 
-  // guessValue: a note name (one of discFocusNotes) or "other"
   const handleDiscGuess = useCallback(
     (guessValue) => {
       if (discAnswered || !discTrial) return;
@@ -2443,7 +2391,6 @@ function AbsolutePitchTab({ audio }) {
       clearTimeout(discTimerRef.current);
       discTimerRef.current = null;
       const actualName = discTrial.name;
-      // Correct if: user picked a specific note and it matches, or user picked "other" and it's not a focus note
       const isFocusNote = discFocusNotes.some(
         (n) => normalizeNote(n) === normalizeNote(actualName),
       );
@@ -2456,7 +2403,6 @@ function AbsolutePitchTab({ audio }) {
       setDiscLastCorrect(correct);
       setDiscUserGuess(guessValue);
 
-      // Update stats per note
       setDiscProgress((prev) => {
         const ps = { ...prev.pitchStats };
         const p = ps[actualName] || { correct: 0, total: 0 };
@@ -2474,12 +2420,9 @@ function AbsolutePitchTab({ audio }) {
 
       if (autoAdvance) {
         if (correct) {
-          // Correct: instant next trial
           generateDiscTrial(true);
         }
-        // Wrong: stay, show error, user taps Continue
       }
-      // No re-play of the note in any case
     },
     [
       discAnswered,
@@ -2524,7 +2467,6 @@ function AbsolutePitchTab({ audio }) {
 
         {settingsOpen && (
           <div className="px-3 pb-3 border-t border-amber-900/30 pt-3 space-y-4">
-            {/* Training mode */}
             <div className="space-y-2">
               <div className="text-[9px] uppercase tracking-[0.16em] text-amber-200/35">
                 Training mode
@@ -2578,7 +2520,6 @@ function AbsolutePitchTab({ audio }) {
                     note, you identify it or tap "Other"
                   </div>
 
-                  {/* Close distractors toggle */}
                   <div className="border-t border-amber-900/30 pt-2 flex items-start justify-between gap-3">
                     <div>
                       <div className="text-xs text-amber-100">
@@ -2613,7 +2554,6 @@ function AbsolutePitchTab({ audio }) {
               )}
             </div>
 
-            {/* Instrument transposition */}
             <div className="border-t border-amber-900/30 pt-3 space-y-2">
               <div className="text-[9px] uppercase tracking-[0.16em] text-amber-200/35">
                 Instrument transposition
@@ -2648,7 +2588,6 @@ function AbsolutePitchTab({ audio }) {
               )}
             </div>
 
-            {/* Interference */}
             <div className="border-t border-amber-900/30 pt-3 space-y-2">
               <div className="flex items-center justify-between">
                 <div>
@@ -2675,7 +2614,6 @@ function AbsolutePitchTab({ audio }) {
 
               {interferenceEnabled && (
                 <div className="pl-3 border-l-2 border-amber-900/40 space-y-3 mt-2">
-                  {/* Type selector */}
                   <div>
                     <div className="text-[9px] uppercase tracking-[0.16em] text-amber-200/35 mb-1">
                       Interference type
@@ -2692,7 +2630,6 @@ function AbsolutePitchTab({ audio }) {
                     </select>
                   </div>
 
-                  {/* Volume slider */}
                   <div>
                     <div className="flex justify-between text-[9px] uppercase tracking-[0.16em] text-amber-200/35 mb-1">
                       <span>Interference volume</span>
@@ -2715,7 +2652,6 @@ function AbsolutePitchTab({ audio }) {
                     />
                   </div>
 
-                  {/* Duration */}
                   <div>
                     <div className="flex justify-between text-[9px] uppercase tracking-[0.16em] text-amber-200/35 mb-1">
                       <span>Play duration</span>
@@ -2741,7 +2677,6 @@ function AbsolutePitchTab({ audio }) {
               )}
             </div>
 
-            {/* Auto-advance toggle */}
             <div className="border-t border-amber-900/30 pt-3 space-y-3">
               <div className="flex items-center justify-between">
                 <div>
@@ -2766,7 +2701,6 @@ function AbsolutePitchTab({ audio }) {
                 </button>
               </div>
 
-              {/* Playback repeat — only visible when auto-advance is on */}
               {autoAdvance && (
                 <div className="pl-3 border-l-2 border-amber-900/40 space-y-1.5">
                   <div className="flex items-center justify-between">
@@ -2794,7 +2728,6 @@ function AbsolutePitchTab({ audio }) {
               )}
             </div>
 
-            {/* Custom note selection */}
             <div className="border-t border-amber-900/30 pt-3 space-y-2">
               <div className="flex items-center justify-between">
                 <div>
@@ -2852,7 +2785,6 @@ function AbsolutePitchTab({ audio }) {
               )}
             </div>
 
-            {/* Octave selection */}
             <div className="border-t border-amber-900/30 pt-3 space-y-2">
               <div className="text-[9px] uppercase tracking-[0.16em] text-amber-200/35">
                 Octaves
@@ -2877,7 +2809,6 @@ function AbsolutePitchTab({ audio }) {
               </div>
             </div>
 
-            {/* Instrument */}
             <div className="border-t border-amber-900/30 pt-3 space-y-2">
               <div className="text-[9px] uppercase tracking-[0.16em] text-amber-200/35">
                 Instrument
@@ -2888,7 +2819,6 @@ function AbsolutePitchTab({ audio }) {
               />
             </div>
 
-            {/* Stage jump + reset */}
             {!customNotesEnabled && (
               <div className="border-t border-amber-900/30 pt-3 space-y-2">
                 <div className="text-[9px] uppercase tracking-[0.16em] text-amber-200/35">
@@ -2936,7 +2866,6 @@ function AbsolutePitchTab({ audio }) {
       {/* ── DISCRIMINATION MODE ── */}
       {apMode === "discrimination" && (
         <div className="rounded-2xl border border-amber-900/30 bg-gradient-to-b from-[#1c140f] to-[#160f0b] p-4 space-y-3">
-          {/* Stats row */}
           <div className="flex justify-between text-[10px] text-amber-200/35 px-1">
             <span>
               Session {discAccuracy !== null ? `${discAccuracy}%` : "—"} (
@@ -2965,7 +2894,6 @@ function AbsolutePitchTab({ audio }) {
             )}
           </div>
 
-          {/* Play / replay button — only in manual mode */}
           {!autoAdvance && (
             <div className="flex justify-center gap-3">
               <button
@@ -2996,7 +2924,6 @@ function AbsolutePitchTab({ audio }) {
             </div>
           )}
 
-          {/* Auto-advance start/stop */}
           {autoAdvance && !discRunning && !discAnswered && (
             <button
               onClick={() => generateDiscTrial(true)}
@@ -3016,10 +2943,16 @@ function AbsolutePitchTab({ audio }) {
             </div>
           )}
 
+          {discAnswered && !discLastCorrect && (
+            <div className="text-[10px] text-amber-200/40 text-center">
+              Tap any option to hear it (Other plays {tx(discTrial?.name)})
+            </div>
+          )}
+
           {/* Answer buttons: one per focus note + Other */}
           {(!autoAdvance || (autoAdvance && discRunning) || discAnswered) && (
             <div
-              className={`grid gap-2 ${discFocusNotes.length <= 3 ? "grid-cols-" + Math.min(discFocusNotes.length + 1, 4) : "grid-cols-4"}`}
+              className="grid gap-2"
               style={{
                 gridTemplateColumns: `repeat(${Math.min(discFocusNotes.length + 1, 4)},1fr)`,
               }}
@@ -3031,11 +2964,18 @@ function AbsolutePitchTab({ audio }) {
                   discTrial &&
                   normalizeNote(discTrial.name) === norm;
                 const wasMyGuess = discAnswered && discUserGuess === n;
+                const noteMidi =
+                  NOTE_NAMES.indexOf(norm) +
+                  ((discTrial?.octave ?? 4) + 1) * 12;
+
+                const onClick = discAnswered
+                  ? () => playNote(noteMidi, { duration: 1.2, gain: 0.24 })
+                  : () => handleDiscGuess(n);
+
                 return (
                   <button
                     key={n}
-                    onClick={() => handleDiscGuess(n)}
-                    disabled={discAnswered}
+                    onClick={onClick}
                     className={`py-2.5 rounded-xl text-sm font-semibold transition-all active:scale-95 ${
                       isCorrectAnswer && discLastCorrect
                         ? "bg-green-600 text-white shadow-[0_0_10px_rgba(34,197,94,0.4)]"
@@ -3044,7 +2984,7 @@ function AbsolutePitchTab({ audio }) {
                           : wasMyGuess && !discLastCorrect
                             ? "bg-red-900/50 text-red-300 border border-red-800/40"
                             : discAnswered
-                              ? "bg-[#1a1410] border border-amber-900/20 text-amber-200/25"
+                              ? "bg-[#1a1410] border border-amber-900/20 text-amber-200/60 hover:border-amber-500/50 hover:bg-amber-900/20"
                               : "bg-[#1a1410] border border-amber-900/40 text-amber-100 hover:border-amber-500/50 hover:bg-amber-900/20"
                     }`}
                   >
@@ -3052,7 +2992,6 @@ function AbsolutePitchTab({ audio }) {
                   </button>
                 );
               })}
-              {/* Other button */}
               {(() => {
                 const isOtherCorrect =
                   discAnswered &&
@@ -3062,10 +3001,21 @@ function AbsolutePitchTab({ audio }) {
                   );
                 const wasOtherMyGuess =
                   discAnswered && discUserGuess === "other";
+
+                const onClick = discAnswered
+                  ? () => {
+                      if (discTrial) {
+                        playNote(discTrial.midi, {
+                          duration: 1.2,
+                          gain: 0.24,
+                        });
+                      }
+                    }
+                  : () => handleDiscGuess("other");
+
                 return (
                   <button
-                    onClick={() => handleDiscGuess("other")}
-                    disabled={discAnswered}
+                    onClick={onClick}
                     className={`py-2.5 rounded-xl text-sm font-semibold transition-all active:scale-95 ${
                       isOtherCorrect && discLastCorrect
                         ? "bg-green-600 text-white shadow-[0_0_10px_rgba(34,197,94,0.4)]"
@@ -3074,7 +3024,7 @@ function AbsolutePitchTab({ audio }) {
                           : wasOtherMyGuess && !discLastCorrect
                             ? "bg-red-900/50 text-red-300 border border-red-800/40"
                             : discAnswered
-                              ? "bg-[#1a1410] border border-amber-900/20 text-amber-200/25"
+                              ? "bg-[#1a1410] border border-amber-900/20 text-amber-200/60 hover:border-amber-500/50 hover:bg-amber-900/20 italic"
                               : "bg-[#1a1410] border border-amber-900/40 text-amber-200/60 hover:border-amber-500/50 hover:bg-amber-900/20 italic"
                     }`}
                   >
@@ -3085,7 +3035,6 @@ function AbsolutePitchTab({ audio }) {
             </div>
           )}
 
-          {/* Post-answer feedback */}
           {discAnswered && (
             <div
               style={{ animation: "fadeIn 0.2s ease-out" }}
@@ -3136,7 +3085,6 @@ function AbsolutePitchTab({ audio }) {
       {/* ── CLASSIC / CUSTOM MODE ── */}
       {apMode === "classic" && (
         <>
-          {/* Stage banner — hidden in custom mode */}
           {!customNotesEnabled && (
             <div className="rounded-xl border border-amber-500/20 bg-amber-950/30 p-3">
               <div className="flex items-center justify-between mb-1">
@@ -3207,7 +3155,6 @@ function AbsolutePitchTab({ audio }) {
             </div>
           )}
 
-          {/* Custom mode banner */}
           {customNotesEnabled && (
             <div className="rounded-xl border border-amber-500/30 bg-amber-950/20 px-3 py-2 flex items-center gap-2">
               <span className="text-amber-400 text-sm">✦</span>
@@ -3223,7 +3170,6 @@ function AbsolutePitchTab({ audio }) {
             </div>
           )}
 
-          {/* Round card */}
           <div className="rounded-2xl border border-amber-900/30 bg-gradient-to-b from-[#1c140f] to-[#160f0b] p-4 text-center">
             <div className="text-[9px] uppercase tracking-[0.25em] text-amber-400/45 mb-1">
               {playbackRepeat && autoAdvance
@@ -3245,7 +3191,6 @@ function AbsolutePitchTab({ audio }) {
               )}
             </div>
 
-            {/* ── PLAY-IT-BACK MODE: no answer buttons, just current note display + stop ── */}
             {autoAdvance && playbackRepeat ? (
               <div className="space-y-4 py-2">
                 {autoRunning ? (
@@ -3274,7 +3219,6 @@ function AbsolutePitchTab({ audio }) {
               </div>
             ) : (
               <>
-                {/* Manual play button — hidden in auto-advance */}
                 {!autoAdvance && (
                   <div className="flex justify-center gap-3 mb-4">
                     <button
@@ -3338,7 +3282,6 @@ function AbsolutePitchTab({ audio }) {
                   </div>
                 )}
 
-                {/* Auto-advance start button when loop not yet running */}
                 {autoAdvance && !playbackRepeat && !autoRunning && (
                   <div className="mb-4">
                     <button
@@ -3350,7 +3293,6 @@ function AbsolutePitchTab({ audio }) {
                   </div>
                 )}
 
-                {/* Stop button for auto-advance while running */}
                 {autoAdvance && !playbackRepeat && autoRunning && !answered && (
                   <div className="mb-4 flex justify-end">
                     <button
@@ -3362,88 +3304,33 @@ function AbsolutePitchTab({ audio }) {
                   </div>
                 )}
 
-                {/* Hint text above buttons */}
-                {answered && !autoAdvance && (
-                  <div className="text-[9px] uppercase tracking-[0.18em] text-amber-200/30 mb-2">
+                {answered && (
+                  <div className="text-[10px] text-amber-200/40 mb-2">
                     Tap any note to hear it
                   </div>
                 )}
-                {answered && autoAdvance && !lastCorrect && (
-                  <div className="text-[10px] text-amber-200/40 mb-2">
-                    Tap the green note to hear it
-                  </div>
-                )}
 
-                {/* Answer button grid */}
                 <div className="grid grid-cols-4 gap-2 mb-3">
                   {answerNotes.map((n) => {
                     const midi =
                       NOTE_NAMES.indexOf(n) +
-                      (currentNote?.octave ?? 4 + 1) * 12;
+                      ((currentNote?.octave ?? 4) + 1) * 12;
                     const isCorrect = answered && n === currentNote?.name;
                     const isWrong = answered && n !== currentNote?.name;
 
-                    // Button behaviour:
-                    // - Not yet answered: tap to submit guess (never plays sound)
-                    // - Answered, manual mode: tap to hear that note
-                    // - Answered, auto-advance, correct button: tap to hear correct note
-                    // - Answered, auto-advance, wrong buttons: disabled, no sound
                     const onClick = answered
-                      ? autoAdvance
-                        ? isCorrect
-                          ? () => {
-                              if (interferenceEnabled) {
-                                playInterference({
-                                  type: interferenceType,
-                                  duration: interferenceDuration,
-                                  volume: interferenceVolume,
-                                });
-                                setTimeout(
-                                  () =>
-                                    playNote(midi, {
-                                      duration: 1.5,
-                                      gain: 0.22,
-                                    }),
-                                  interferenceDuration * 1000 + 120,
-                                );
-                              } else {
-                                playNote(midi, { duration: 1.5, gain: 0.22 });
-                              }
-                            }
-                          : undefined
-                        : () => {
-                            if (interferenceEnabled) {
-                              playInterference({
-                                type: interferenceType,
-                                duration: interferenceDuration,
-                                volume: interferenceVolume,
-                              });
-                              setTimeout(
-                                () =>
-                                  playNote(midi, {
-                                    duration: 1.5,
-                                    gain: 0.22,
-                                  }),
-                                interferenceDuration * 1000 + 120,
-                              );
-                            } else {
-                              playNote(midi, { duration: 1.5, gain: 0.22 });
-                            }
-                          }
+                      ? () => playNote(midi, { duration: 1.5, gain: 0.22 })
                       : () => handleGuess(n);
-
-                    const disabled = answered && autoAdvance && isWrong;
 
                     return (
                       <button
                         key={n}
                         onClick={onClick}
-                        disabled={disabled}
                         className={`py-2.5 rounded-xl text-sm font-semibold transition-all active:scale-95 ${
                           isCorrect
                             ? "bg-green-600 text-white shadow-[0_0_12px_rgba(34,197,94,0.4)] hover:bg-green-500"
                             : isWrong
-                              ? "bg-red-900/40 text-red-300 border border-red-800/40 opacity-60"
+                              ? "bg-red-900/40 text-red-300 border border-red-800/40 opacity-80 hover:opacity-100"
                               : "bg-[#1a1410] border border-amber-900/40 text-amber-100 hover:border-amber-500/50 hover:bg-amber-900/20"
                         }`}
                       >
@@ -3453,7 +3340,6 @@ function AbsolutePitchTab({ audio }) {
                   })}
                 </div>
 
-                {/* Wrong answer in auto-advance */}
                 {answered && autoAdvance && !lastCorrect && (
                   <div
                     style={{ animation: "fadeIn 0.2s ease-out" }}
@@ -3481,7 +3367,6 @@ function AbsolutePitchTab({ audio }) {
                   </div>
                 )}
 
-                {/* Manual mode post-answer */}
                 {answered && !autoAdvance && (
                   <div style={{ animation: "fadeIn 0.25s ease-out" }}>
                     <div
@@ -3885,7 +3770,6 @@ export default function App() {
             marginBottom: 12,
           }}
         >
-          {/* Tab bar */}
           <div
             style={{
               flex: 1,
@@ -3927,7 +3811,6 @@ export default function App() {
             ))}
           </div>
 
-          {/* Theme toggle button */}
           <button
             onClick={toggleTheme}
             title={`Switch to ${theme === "light" ? "dark" : "light"} theme`}
@@ -3963,38 +3846,30 @@ export default function App() {
       <style>{`
         @keyframes fadeIn{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:translateY(0)}}
 
-        /* ── Base resets ── */
         * { box-sizing: border-box; }
         button { font-family: inherit; }
         select { font-family: inherit; }
         option { background: var(--white); color: var(--ink); }
 
-        /* ── Remap every Tailwind dark/amber class to the new palette ── */
-
-        /* Page & card backgrounds */
         .bg-\\[\\#120d0a\\],.bg-\\[\\#1a1410\\],.bg-\\[\\#160f0b\\],.bg-\\[\\#1c140f\\]
           { background: var(--surface) !important; }
         .from-\\[\\#1c140f\\] { --tw-gradient-from: var(--card-bg) !important; }
         .to-\\[\\#160f0b\\]   { --tw-gradient-to:   var(--card-bg) !important; }
         .bg-gradient-to-b    { background: var(--card-bg) !important; }
 
-        /* All rounded card panels */
         .rounded-2xl,.rounded-xl {
           background: var(--card-bg);
           border: 2px solid var(--ink) !important;
           box-shadow: var(--shadow-card) !important;
         }
-        /* Focus panel (practice focus / stage banner) uses blue-baby */
         .border-amber-500\\/20 {
           background: var(--card-alt-bg) !important;
           border-color: var(--ink) !important;
         }
-        /* Collapsible settings panels */
         .overflow-hidden.rounded-xl {
           background: var(--card-bg) !important;
         }
 
-        /* Text */
         .text-amber-50,.text-amber-100,
         .text-amber-200\\/60,.text-amber-200\\/80
                               { color: var(--text-primary)   !important; }
@@ -4017,7 +3892,6 @@ export default function App() {
         .text-\\[\\#1a1208\\] { color: var(--ink)             !important; }
         .text-amber-100       { color: var(--text-primary)    !important; }
 
-        /* Borders */
         .border-amber-900\\/30,.border-amber-900\\/40,.border-amber-900\\/20,
         .border-amber-800\\/30,.border-amber-500\\/40
                               { border-color: var(--ink) !important; }
@@ -4025,26 +3899,22 @@ export default function App() {
                               { border-color: var(--ink) !important; }
         .border-red-900\\/30  { border-color: var(--ink) !important; }
 
-        /* Primary CTA buttons (amber-500) → lime */
         .bg-amber-500         { background: var(--lime-electric) !important; color: var(--ink) !important;
                                 border: 2px solid var(--ink) !important; box-shadow: var(--shadow-btn) !important; }
         .bg-amber-400         { background: var(--cta-hover) !important; }
         .hover\\:bg-amber-400:hover { background: var(--cta-hover) !important; }
         .hover\\:bg-amber-500:hover { background: var(--lime-electric) !important; color: var(--ink) !important; }
 
-        /* Secondary action buttons (amber-600) → pink-hot */
         .bg-amber-600\\/90,.bg-amber-600
                               { background: var(--pink-hot) !important; color: var(--ink) !important;
                                 border: 2px solid var(--ink) !important; box-shadow: var(--shadow-btn) !important; }
         .hover\\:bg-amber-500:hover { background: var(--lime-electric) !important; }
 
-        /* Panel backgrounds */
         .bg-amber-900\\/20,.bg-amber-900\\/40,.bg-amber-900\\/50,
         .bg-amber-950\\/30,.bg-amber-950\\/40,.bg-\\[\\#1a1410\\]
                               { background: var(--surface-raised) !important; }
         .bg-amber-500\\/10    { background: rgba(244,169,213,0.15) !important; }
 
-        /* Correct state → lime */
         .bg-green-600         { background: var(--lime-electric) !important;
                                 color: var(--ink) !important;
                                 border-color: var(--ink) !important; }
@@ -4055,13 +3925,11 @@ export default function App() {
         .shadow-\\[0_0_10px_rgba\\(34\\,197\\,94\\,0\\.4\\)\\]
                               { box-shadow: 0 0 0 3px var(--lime-electric), var(--shadow-btn) !important; }
 
-        /* Wrong state → pink */
         .bg-red-900\\/40,.bg-red-900\\/30,.bg-red-900\\/50
                               { background: var(--pink-hot) !important; }
         .hover\\:bg-red-900\\/60:hover
                               { background: var(--pink-hot) !important; }
 
-        /* Hover states */
         .hover\\:bg-amber-900\\/20:hover
                               { background: var(--surface-raised) !important; }
         .hover\\:bg-amber-500\\/10:hover
@@ -4074,24 +3942,19 @@ export default function App() {
         .hover\\:text-amber-200\\/50:hover,.hover\\:text-amber-200\\/55:hover
                               { color: var(--text-secondary) !important; }
 
-        /* Streak dots */
         .bg-amber-400         { background: var(--streak-active)   !important; border-radius: 99px; }
         .bg-amber-900\\/50    { background: var(--streak-inactive)  !important; border-radius: 99px; }
 
-        /* Stage progress dots */
         .bg-amber-500\\/60    { background: var(--progress-current) !important; }
         .bg-amber-900\\/40    { background: var(--progress-future)  !important;
                                 border: 1.5px solid var(--muted-light) !important; }
 
-        /* Collapsible toggle arrows & small text */
         .text-amber-500\\/60  { color: var(--grape) !important; font-weight: 800; }
 
-        /* Dividers */
         .divide-amber-900\\/30>*+* { border-color: var(--muted-light) !important; }
         .border-t.border-amber-900\\/30,.border-b.border-amber-900\\/30
                               { border-color: var(--muted-light) !important; }
 
-        /* Shadows */
         .shadow-\\[0_3px_10px_rgba\\(245\\,158\\,11\\,0\\.25\\)\\],
         .shadow-\\[0_4px_14px_rgba\\(245\\,158\\,11\\,0\\.25\\)\\],
         .shadow-\\[0_4px_16px_rgba\\(250\\,242\\,112\\,0\\.3\\)\\]
@@ -4099,14 +3962,13 @@ export default function App() {
         .shadow-\\[inset_0_1px_0_rgba\\(255\\,255\\,255\\,0\\.03\\)\\]
                               { box-shadow: none !important; }
 
-        /* Active scale stays */
         .active\\:scale-\\[0\\.98\\]:active { transform: scale(0.98) translate(1px,1px); }
         .active\\:scale-95:active          { transform: scale(0.95) translate(1px,1px); }
         .active\\:scale-90:active          { transform: scale(0.90); }
 
-        /* Gradient backgrounds → flat card */
         .bg-gradient-to-b     { background: var(--card-bg) !important; }
       `}</style>
     </div>
   );
 }
+
