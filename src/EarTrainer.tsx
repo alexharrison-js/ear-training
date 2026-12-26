@@ -315,30 +315,25 @@ const ALL_OCTAVES = [2, 3, 4, 5, 6];
 const AUDIO_DEFAULTS = {
   enabledInstruments: ["acoustic_grand_piano"],
   randomizeInstruments: false,
-  masterVolume: 1.0, // multiplier: 1.0 = normal, up to 3.0 for quiet samples
+  masterVolume: 1.0,
 };
 
 const AP_SETTINGS_DEFAULTS = {
   apMode: "classic",
   discFocusNotes: ["F", "B"],
-  closeDistractors: false, // when on: plays focus note or ±1-2 semitone neighbour
+  closeDistractors: false,
   enabledOctaves: [4],
   customNotesEnabled: false,
   customNotes: ["F", "B"],
   autoAdvance: false,
   playbackRepeat: false,
   transposition: "C",
-  // Interference settings
   interferenceEnabled: false,
-  interferenceType: "wn", // "wn" white noise | "st" shepherd tone
-  interferenceVolume: 0.5, // 0..1
-  interferenceDuration: 1.2, // seconds played before each note
+  interferenceType: "wn",
+  interferenceVolume: 0.5,
+  interferenceDuration: 1.2,
 };
 
-// How many semitones to shift a concert-pitch label upward for display.
-// Audio always plays concert pitch — only displayed note names change.
-// Bb instruments (tenor sax): concert Bb sounds like written C, so +2.
-// Eb instruments (alto sax):  concert Eb sounds like written C, so +9.
 const TRANSPOSITION_OFFSETS = { C: 0, Bb: 2, Eb: 9 };
 const TRANSPOSITION_LABELS = {
   C: "Concert (C)",
@@ -346,7 +341,6 @@ const TRANSPOSITION_LABELS = {
   Eb: "Eb instrument (alto/bari sax)",
 };
 
-// Normalize any enharmonic flat name to the sharp name used in NOTE_NAMES.
 const FLAT_TO_SHARP = {
   Bb: "A#",
   Eb: "D#",
@@ -360,7 +354,6 @@ function normalizeNote(n) {
   return FLAT_TO_SHARP[n] || n;
 }
 
-// Convert a concert-pitch note name to the displayed written name.
 function transposeLabel(concertName, offset) {
   if (offset === 0) return normalizeNote(concertName);
   const sharp = normalizeNote(concertName);
@@ -482,7 +475,6 @@ function useAudioEngine() {
     return randItem(enabledInstruments);
   }, [randomizeInstruments, enabledInstruments]);
 
-  /* --- AudioContext management --- */
   const getCtx = useCallback(async () => {
     if (ctxRef.current?.state === "closed") ctxRef.current = null;
     if (!ctxRef.current)
@@ -504,7 +496,6 @@ function useAudioEngine() {
     return ctxRef.current;
   }, []);
 
-  // Eager resume on any user gesture / tab visibility change (iOS wake-up fix)
   useEffect(() => {
     const resume = async () => {
       if (ctxRef.current && ctxRef.current.state !== "running")
@@ -525,7 +516,6 @@ function useAudioEngine() {
     };
   }, []);
 
-  /* --- Sample fetching with nearest-neighbour pitch-shift fallback --- */
   const getBuffer = useCallback(async (ctx, inst, targetMidi) => {
     const key = `${inst}_${targetMidi}`;
     if (bufferCache.current[key])
@@ -552,7 +542,6 @@ function useAudioEngine() {
     return null;
   }, []);
 
-  /* --- Synth fallback --- */
   const playSynth = useCallback(
     (ctx, midi, { duration = 1.4, delay = 0, gain = 0.22 } = {}) => {
       const startAt = ctx.currentTime + delay;
@@ -589,7 +578,6 @@ function useAudioEngine() {
     [],
   );
 
-  /* --- playNote: awaits context, picks instrument, falls back to synth --- */
   const playNote = useCallback(
     async (
       midi,
@@ -719,10 +707,6 @@ function useAudioEngine() {
     },
     [getCtx, getBuffer, pickInstrument, stopSustain, playSynth],
   );
-
-  /* ═══════════════════════════════════════════════════════════════
-     INTERFERENCE SOUNDS  (white noise, shepherd tone)
-     ═══════════════════════════════════════════════════════════════ */
 
   const getNoiseBuffer = useCallback(async (ctx) => {
     if (noiseBufferCache.current) return noiseBufferCache.current;
@@ -1157,7 +1141,6 @@ function ConfirmButton({
   );
 }
 
-/* ─── Shared audio settings panel ──────────────────────────────── */
 function AudioSettingsPanel({ audioSettings, updateAudio }) {
   const {
     enabledInstruments,
@@ -1985,6 +1968,8 @@ function AbsolutePitchTab({ audio }) {
   const [showNoteStats, setShowNoteStats] = useState(false);
   const [jumpStage, setJumpStage] = useState(false);
   const [autoRunning, setAutoRunning] = useState(false);
+  // NEW: tracks whether the current note has been played at least once
+  const [hasPlayed, setHasPlayed] = useState(false);
 
   const autoAdvanceTimer = useRef(null);
 
@@ -2017,6 +2002,7 @@ function AbsolutePitchTab({ audio }) {
     setAnswered(false);
     setLastCorrect(null);
     setUserGuess(null);
+    setHasPlayed(false);
   }, [activeNotes, pickOctave, stopInterference]);
 
   const generateAndPlay = useCallback(() => {
@@ -2031,6 +2017,7 @@ function AbsolutePitchTab({ audio }) {
     setLastCorrect(null);
     setUserGuess(null);
     setAutoRunning(true);
+    setHasPlayed(false);
 
     if (interferenceEnabled) {
       playInterference({
@@ -2038,15 +2025,15 @@ function AbsolutePitchTab({ audio }) {
         duration: interferenceDuration,
         volume: interferenceVolume,
       });
-      autoAdvanceTimer.current = setTimeout(
-        () => playNote(midi, { duration: 1.8, gain: 0.24 }),
-        interferenceDuration * 1000 + 120,
-      );
+      autoAdvanceTimer.current = setTimeout(() => {
+        playNote(midi, { duration: 1.8, gain: 0.24 });
+        setHasPlayed(true);
+      }, interferenceDuration * 1000 + 120);
     } else {
-      autoAdvanceTimer.current = setTimeout(
-        () => playNote(midi, { duration: 1.8, gain: 0.24 }),
-        80,
-      );
+      autoAdvanceTimer.current = setTimeout(() => {
+        playNote(midi, { duration: 1.8, gain: 0.24 });
+        setHasPlayed(true);
+      }, 80);
     }
   }, [
     activeNotes,
@@ -2146,6 +2133,30 @@ function AbsolutePitchTab({ audio }) {
     },
     [stopInterference],
   );
+
+  // NEW: replay the current note (with interference prepended if enabled)
+  const repeatNote = useCallback(() => {
+    if (!currentNote) return;
+    const fire = () => playNote(currentNote.midi, { duration: 1.8, gain: 0.24 });
+    if (interferenceEnabled) {
+      playInterference({
+        type: interferenceType,
+        duration: interferenceDuration,
+        volume: interferenceVolume,
+      });
+      setTimeout(fire, interferenceDuration * 1000 + 120);
+    } else {
+      fire();
+    }
+  }, [
+    currentNote,
+    playNote,
+    interferenceEnabled,
+    interferenceType,
+    interferenceDuration,
+    interferenceVolume,
+    playInterference,
+  ]);
 
   const handleGuess = (guessName) => {
     if (answered || !currentNote) return;
@@ -2949,7 +2960,6 @@ function AbsolutePitchTab({ audio }) {
             </div>
           )}
 
-          {/* Answer buttons: one per focus note + Other */}
           {(!autoAdvance || (autoAdvance && discRunning) || discAnswered) && (
             <div
               className="grid gap-2"
@@ -3224,6 +3234,13 @@ function AbsolutePitchTab({ audio }) {
                     <button
                       onClick={() => {
                         if (!currentNote) return;
+                        const fire = () => {
+                          playNote(currentNote.midi, {
+                            duration: 1.8,
+                            gain: 0.24,
+                          });
+                          setHasPlayed(true);
+                        };
                         if (interferenceEnabled) {
                           playInterference({
                             type: interferenceType,
@@ -3231,18 +3248,11 @@ function AbsolutePitchTab({ audio }) {
                             volume: interferenceVolume,
                           });
                           setTimeout(
-                            () =>
-                              playNote(currentNote.midi, {
-                                duration: 1.8,
-                                gain: 0.24,
-                              }),
+                            fire,
                             interferenceDuration * 1000 + 120,
                           );
                         } else {
-                          playNote(currentNote.midi, {
-                            duration: 1.8,
-                            gain: 0.24,
-                          });
+                          fire();
                         }
                       }}
                       className="py-3 px-6 rounded-xl bg-amber-500 text-[#1a1208] font-semibold text-sm hover:bg-amber-400 active:scale-[0.98] transition-all shadow-[0_3px_10px_rgba(245,158,11,0.25)]"
@@ -3307,6 +3317,20 @@ function AbsolutePitchTab({ audio }) {
                 {answered && (
                   <div className="text-[10px] text-amber-200/40 mb-2">
                     Tap any note to hear it
+                  </div>
+                )}
+
+                {/* NEW: Repeat button — visible before answering, when
+                    play-it-back is off and the note has been heard once */}
+                {!playbackRepeat && !answered && currentNote && hasPlayed && (
+                  <div className="mb-3 flex justify-center">
+                    <button
+                      onClick={repeatNote}
+                      className="py-2 px-6 rounded-xl border border-amber-500/40 text-amber-300 text-xs font-semibold hover:bg-amber-500/10 active:scale-[0.98] transition-all"
+                      aria-label="Repeat note"
+                    >
+                      ↺ Repeat note
+                    </button>
                   </div>
                 )}
 
@@ -3761,7 +3785,6 @@ export default function App() {
       }}
     >
       <div className="w-full max-w-sm">
-        {/* ── HEADER ROW: tab bar + theme toggle ── */}
         <div
           style={{
             display: "flex",
@@ -3971,4 +3994,3 @@ export default function App() {
     </div>
   );
 }
-
