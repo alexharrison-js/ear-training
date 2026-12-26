@@ -442,7 +442,7 @@ function buildVoicedChord(degrees, rootMidi, style, rng) {
 }
 
 /* ═══════════════════════════════════════════════════════════════
-   AUDIO ENGINE  — sample-based, multi-instrument, async wake-up
+   AUDIO ENGINE
    ═══════════════════════════════════════════════════════════════ */
 
 function useAudioEngine() {
@@ -1968,7 +1968,6 @@ function AbsolutePitchTab({ audio }) {
   const [showNoteStats, setShowNoteStats] = useState(false);
   const [jumpStage, setJumpStage] = useState(false);
   const [autoRunning, setAutoRunning] = useState(false);
-  // NEW: tracks whether the current note has been played at least once
   const [hasPlayed, setHasPlayed] = useState(false);
 
   const autoAdvanceTimer = useRef(null);
@@ -2134,7 +2133,6 @@ function AbsolutePitchTab({ audio }) {
     [stopInterference],
   );
 
-  // NEW: replay the current note (with interference prepended if enabled)
   const repeatNote = useCallback(() => {
     if (!currentNote) return;
     const fire = () => playNote(currentNote.midi, { duration: 1.8, gain: 0.24 });
@@ -2259,6 +2257,7 @@ function AbsolutePitchTab({ audio }) {
   const [discLastCorrect, setDiscLastCorrect] = useState(null);
   const [discUserGuess, setDiscUserGuess] = useState(null);
   const [discRunning, setDiscRunning] = useState(false);
+  const [discHasPlayed, setDiscHasPlayed] = useState(false);
   const discTimerRef = useRef(null);
 
   const stopDiscLoop = useCallback(() => {
@@ -2297,6 +2296,7 @@ function AbsolutePitchTab({ audio }) {
       setDiscAnswered(false);
       setDiscLastCorrect(null);
       setDiscUserGuess(null);
+      setDiscHasPlayed(false);
 
       if (!autoPlay) return;
 
@@ -2311,6 +2311,7 @@ function AbsolutePitchTab({ audio }) {
           });
           discTimerRef.current = setTimeout(() => {
             playNote(midi, { duration: 1.2, gain: 0.24 });
+            setDiscHasPlayed(true);
             discTimerRef.current = setTimeout(() => {
               playInterference({
                 type: interferenceType,
@@ -2319,6 +2320,7 @@ function AbsolutePitchTab({ audio }) {
               });
               discTimerRef.current = setTimeout(() => {
                 playNote(midi, { duration: 1.2, gain: 0.24 });
+                setDiscHasPlayed(true);
                 discTimerRef.current = setTimeout(() => {
                   generateDiscTrialRef.current?.(true);
                 }, 1000);
@@ -2331,8 +2333,10 @@ function AbsolutePitchTab({ audio }) {
         } else {
           discTimerRef.current = setTimeout(() => {
             playNote(midi, { duration: 1.2, gain: 0.24 });
+            setDiscHasPlayed(true);
             discTimerRef.current = setTimeout(() => {
               playNote(midi, { duration: 1.2, gain: 0.24 });
+              setDiscHasPlayed(true);
               discTimerRef.current = setTimeout(() => {
                 generateDiscTrialRef.current?.(true);
               }, 1000);
@@ -2348,10 +2352,12 @@ function AbsolutePitchTab({ audio }) {
           });
           discTimerRef.current = setTimeout(() => {
             playNote(midi, { duration: 1.2, gain: 0.24 });
+            setDiscHasPlayed(true);
           }, interferenceDuration * 1000 + 120);
         } else {
           discTimerRef.current = setTimeout(() => {
             playNote(midi, { duration: 1.2, gain: 0.24 });
+            setDiscHasPlayed(true);
           }, 80);
         }
       }
@@ -2373,6 +2379,29 @@ function AbsolutePitchTab({ audio }) {
   useEffect(() => {
     generateDiscTrialRef.current = generateDiscTrial;
   }, [generateDiscTrial]);
+
+  const repeatDiscNote = useCallback(() => {
+    if (!discTrial) return;
+    const fire = () => playNote(discTrial.midi, { duration: 1.2, gain: 0.24 });
+    if (interferenceEnabled) {
+      playInterference({
+        type: interferenceType,
+        duration: interferenceDuration,
+        volume: interferenceVolume,
+      });
+      setTimeout(fire, interferenceDuration * 1000 + 120);
+    } else {
+      fire();
+    }
+  }, [
+    discTrial,
+    playNote,
+    interferenceEnabled,
+    interferenceType,
+    interferenceDuration,
+    interferenceVolume,
+    playInterference,
+  ]);
 
   useEffect(() => {
     if (apMode === "discrimination") {
@@ -2910,22 +2939,19 @@ function AbsolutePitchTab({ audio }) {
               <button
                 onClick={() => {
                   if (!discTrial) return;
+                  const fire = () => {
+                    playNote(discTrial.midi, { duration: 1.2, gain: 0.24 });
+                    setDiscHasPlayed(true);
+                  };
                   if (interferenceEnabled) {
                     playInterference({
                       type: interferenceType,
                       duration: interferenceDuration,
                       volume: interferenceVolume,
                     });
-                    setTimeout(
-                      () =>
-                        playNote(discTrial.midi, {
-                          duration: 1.2,
-                          gain: 0.24,
-                        }),
-                      interferenceDuration * 1000 + 120,
-                    );
+                    setTimeout(fire, interferenceDuration * 1000 + 120);
                   } else {
-                    playNote(discTrial.midi, { duration: 1.2, gain: 0.24 });
+                    fire();
                   }
                 }}
                 className="py-3 px-8 rounded-xl bg-amber-500 text-[#1a1208] font-semibold text-sm hover:bg-amber-400 active:scale-[0.98] transition-all shadow-[0_3px_10px_rgba(245,158,11,0.25)]"
@@ -2950,6 +2976,19 @@ function AbsolutePitchTab({ audio }) {
                 className="px-3 py-1.5 rounded-lg border border-amber-900/40 text-amber-200/40 text-xs hover:bg-amber-900/20"
               >
                 ■ Stop
+              </button>
+            </div>
+          )}
+
+          {/* Repeat button — discrimination mode */}
+          {!playbackRepeat && !discAnswered && discTrial && discHasPlayed && (
+            <div className="flex justify-center">
+              <button
+                onClick={repeatDiscNote}
+                className="py-2 px-6 rounded-xl border border-amber-500/40 text-amber-300 text-xs font-semibold hover:bg-amber-500/10 active:scale-[0.98] transition-all"
+                aria-label="Repeat note"
+              >
+                ↺ Repeat note
               </button>
             </div>
           )}
@@ -3247,10 +3286,7 @@ function AbsolutePitchTab({ audio }) {
                             duration: interferenceDuration,
                             volume: interferenceVolume,
                           });
-                          setTimeout(
-                            fire,
-                            interferenceDuration * 1000 + 120,
-                          );
+                          setTimeout(fire, interferenceDuration * 1000 + 120);
                         } else {
                           fire();
                         }
@@ -3320,8 +3356,7 @@ function AbsolutePitchTab({ audio }) {
                   </div>
                 )}
 
-                {/* NEW: Repeat button — visible before answering, when
-                    play-it-back is off and the note has been heard once */}
+                {/* Repeat button — classic mode */}
                 {!playbackRepeat && !answered && currentNote && hasPlayed && (
                   <div className="mb-3 flex justify-center">
                     <button
