@@ -7,7 +7,7 @@ import {
   FLAT_TO_SHARP,
 } from "./constants";
 
-const BASE = ((import.meta as any).env?.BASE_URL || "/").replace(/\/$/, "");
+export const BASE = ((import.meta && import.meta.env && import.meta.env.BASE_URL) || "/").replace(/\/$/, "");
 
 export function normalizeNote(n) {
   return FLAT_TO_SHARP[n] || n;
@@ -21,7 +21,20 @@ export function transposeLabel(concertName, offset) {
 }
 
 export function midiToSampleName(midi) {
-  const FLAT = ["C","Db","D","Eb","E","F","Gb","G","Ab","A","Bb","B"];
+  const FLAT = [
+    "C",
+    "Db",
+    "D",
+    "Eb",
+    "E",
+    "F",
+    "Gb",
+    "G",
+    "Ab",
+    "A",
+    "Bb",
+    "B",
+  ];
   return `${FLAT[midi % 12]}${Math.floor(midi / 12) - 1}`;
 }
 
@@ -93,5 +106,3 @@ export function buildVoicedChord(degrees, rootMidi, style, rng) {
   tagged.sort((a, b) => a.midi - b.midi);
   return tagged;
 }
-
-export { BASE };
