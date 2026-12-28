@@ -1,4 +1,5 @@
 // src/EarTrainer/storage.js
+
 export function lsGet(key, fallback) {
   try {
     const v = localStorage.getItem(key);
